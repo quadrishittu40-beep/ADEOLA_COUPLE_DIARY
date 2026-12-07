@@ -179,6 +179,19 @@ textarea{min-height:230px;resize:vertical}
 .gal{columns:3 220px;column-gap:10px}
 .gal button{display:block;width:100%;padding:0;border:0;background:none;margin:0 0 10px;cursor:zoom-in;break-inside:avoid}
 .gal img{height:auto}
+/* background music */
+.music{position:fixed;right:14px;bottom:14px;z-index:40;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.music #mbtn{width:52px;height:52px;border-radius:26px;border:2px solid var(--ink);background:var(--paper);color:var(--ink);font-size:24px;line-height:1;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.music #mbtn.on{background:var(--ink);color:var(--paper)}
+.music #mpanel{width:min(300px,calc(100vw - 28px));background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 6px 24px rgba(0,0,0,.3)}
+.music #mpanel[hidden]{display:none}
+.music h4{margin:0 0 10px;font-size:15px}
+.music .mrow{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+.music .mrow label{font-size:14px}
+.music input[type=range]{flex:1;min-width:120px}
+.music .mnote{font-size:12px;color:var(--muted);margin:6px 0 0}
+.music .btn{min-height:44px}
+
 .lb{position:fixed;inset:0;z-index:50;background:rgba(8,14,11,.92);display:flex;align-items:center;justify-content:center;padding:20px}
 .lb img{max-width:100%;max-height:100%;border-radius:10px;object-fit:contain}
 .lb button{position:absolute;top:calc(14px + env(safe-area-inset-top,0px));right:max(14px,env(safe-area-inset-right,0px));background:#fff;color:#12201A;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}
@@ -221,6 +234,14 @@ textarea{min-height:230px;resize:vertical}
   <main id="view"></main>
   <p class="status" id="status" aria-live="polite"></p>
 </div>
+<div class="music" id="music"><div id="mpanel" hidden>
+  <h4>Background music</h4>
+  <div class="mrow"><button type="button" class="btn" id="mplay">Play</button><label for="mvol" style="font-size:14px">Volume</label><input type="range" id="mvol" min="0" max="100" value="50" aria-label="Music volume"></div>
+  <div class="mrow"><label><input type="radio" name="mmode" value="soft" checked> Soft built-in music</label></div>
+  <div class="mrow"><label><input type="radio" name="mmode" value="own"> My own song</label></div>
+  <div class="mrow"><input type="file" id="mfile" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" style="max-width:100%"></div>
+  <p class="mnote" id="mnote">Music plays only while the diary is open. Your own song stays on this phone and is not uploaded.</p>
+</div><button type="button" id="mbtn" aria-label="Background music" aria-expanded="false">&#9834;</button></div>
 <div class="lb" id="lb" hidden><button id="lbx">Close</button><img id="lbi" alt=""></div>
 
 <script>
@@ -1217,6 +1238,144 @@ setInterval(function(){
   document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&S.me){syncPending();pull()}});
   if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(function(){})}
 })();
+})();
+</script>
+<script>
+/* ---------- background music ---------- */
+(function(){
+  var KEY='diary-music',st={on:false,vol:50,mode:'soft'};
+  try{var sv=JSON.parse(localStorage.getItem(KEY)||'null');if(sv){st.on=!!sv.on;st.vol=Math.max(0,Math.min(100,+sv.vol||0));st.mode=sv.mode==='own'?'own':'soft'}}catch(e){}
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}}
+  var $m=function(id){return document.getElementById(id)};
+  var ctx=null,master=null,bus=null,timer=null,nextChord=0,chordIx=0,nextBell=0,playing=false,wasPlaying=false,audioEl=null,ownUrl=null,heldByMedia=false;
+  var PROG=[[48,55,59,62,64],[45,52,57,60,64],[41,48,55,57,60],[43,50,55,59,62]],PENT=[72,74,76,79,81,84];
+  var hz=function(n){return 440*Math.pow(2,(n-69)/12)};
+  var volGain=function(){var v=st.vol/100;return v*v*1.5};
+  function build(){
+    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return false;
+    ctx=new AC();master=ctx.createGain();master.gain.value=0;
+    var lp=ctx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=1400;lp.Q.value=0.3;
+    var conv=ctx.createConvolver(),len=ctx.sampleRate*3,buf=ctx.createBuffer(2,len,ctx.sampleRate);
+    for(var c=0;c<2;c++){var d=buf.getChannelData(c);for(var i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.6)}
+    conv.buffer=buf;
+    var dry=ctx.createGain(),wet=ctx.createGain();dry.gain.value=0.7;wet.gain.value=0.55;
+    bus=ctx.createGain();bus.connect(lp);lp.connect(dry);lp.connect(conv);conv.connect(wet);dry.connect(master);wet.connect(master);
+    var an=ctx.createAnalyser();an.fftSize=256;var comp=ctx.createDynamicsCompressor();master.connect(comp);comp.connect(an);comp.connect(ctx.destination);
+    window.diaryMusic={analyser:an,ctx:ctx};
+    return true;
+  }
+  function tone(freq,t0,dur,type,peak,att,rel){
+    var o=ctx.createOscillator(),g=ctx.createGain();o.type=type;o.frequency.value=freq;
+    g.gain.setValueAtTime(0,t0);g.gain.linearRampToValueAtTime(peak,t0+att);g.gain.setValueAtTime(peak,t0+Math.max(att,dur-rel));g.gain.linearRampToValueAtTime(0,t0+dur);
+    o.connect(g);g.connect(bus);o.start(t0);o.stop(t0+dur+0.05);
+  }
+  function schedule(){
+    if(!ctx||!playing)return;
+    while(nextChord<ctx.currentTime+2.5){
+      var ch=PROG[chordIx%PROG.length],t=nextChord,dur=9;
+      ch.forEach(function(n,i){
+        var det=(i%2?4:-4);
+        tone(hz(n),t,dur,'sine',0.11,2.6,3.2);
+        tone(hz(n)*Math.pow(2,det/1200),t,dur,'triangle',0.04,3,3.2);
+      });
+      nextChord+=8;chordIx++;
+    }
+    while(nextBell<ctx.currentTime+2.5){
+      var n=PENT[Math.floor(Math.random()*PENT.length)];
+      tone(hz(n),nextBell,3.2,'sine',0.05,0.02,3);
+      nextBell+=2.6+Math.random()*3.4;
+    }
+  }
+  function fade(to,sec){if(!master)return;var t=ctx.currentTime;master.gain.cancelScheduledValues(t);master.gain.setValueAtTime(master.gain.value,t);master.gain.linearRampToValueAtTime(to,t+sec)}
+  function startSoft(){
+    if(!ctx&&!build())return false;
+    if(ctx.state==='suspended')ctx.resume();
+    nextChord=ctx.currentTime+0.1;nextBell=ctx.currentTime+3;chordIx=0;
+    clearInterval(timer);schedule();timer=setInterval(schedule,500);
+    fade(volGain(),2.5);return true;
+  }
+  function stopSoft(){
+    if(!ctx)return;fade(0,1.2);clearInterval(timer);timer=null;
+    var c=ctx;setTimeout(function(){if(!playing&&c.state==='running')c.suspend()},1500);
+  }
+  function idb(fn){return new Promise(function(res,rej){
+    try{var r=indexedDB.open('diary-music-db',1);r.onupgradeneeded=function(){r.result.createObjectStore('f')};
+      r.onerror=function(){rej(r.error)};r.onsuccess=function(){var db=r.result,out=fn(db);out.onsuccess=function(){res(out.result)};out.onerror=function(){rej(out.error)}}}catch(e){rej(e)}})}
+  var saveSong=function(b){return idb(function(db){return db.transaction('f','readwrite').objectStore('f').put(b,'song')})};
+  var loadSong=function(){return idb(function(db){return db.transaction('f').objectStore('f').get('song')})};
+  async function startOwn(){
+    var b=null;try{b=await loadSong()}catch(e){}
+    if(!b)b=window.__ownSong||null;
+    if(!b){note('Choose a song first, or switch to the soft built-in music.');return false}
+    if(ownUrl)URL.revokeObjectURL(ownUrl);ownUrl=URL.createObjectURL(b);
+    if(!audioEl){audioEl=new Audio();audioEl.loop=true;audioEl.preload='auto'}
+    audioEl.src=ownUrl;audioEl.volume=Math.max(0.02,st.vol/100);
+    try{await audioEl.play();return true}catch(e){note('Tap Play to start the music.');return false}
+  }
+  function stopOwn(){if(audioEl)audioEl.pause()}
+  function note(t){var n=$m('mnote');if(n)n.textContent=t}
+  function paint(){
+    var b=$m('mbtn');if(b){b.classList.toggle('on',playing);b.setAttribute('aria-pressed',playing)}
+    var p=$m('mplay');if(p)p.textContent=playing?'Pause':'Play';
+    var v=$m('mvol');if(v)v.value=st.vol;
+    var rs=document.getElementsByName('mmode');for(var i=0;i<rs.length;i++)rs[i].checked=(rs[i].value===st.mode);
+  }
+  async function play(){
+    if(playing)return;
+    var ok=st.mode==='own'?await startOwn():startSoft();
+    if(!ok&&st.mode==='own'){st.mode='soft';ok=startSoft();paint()}
+    playing=!!ok;st.on=playing;save();paint();
+  }
+  function pause(keepOn){
+    if(!playing)return;playing=false;if(!keepOn){st.on=false;save()}
+    stopSoft();stopOwn();paint();
+  }
+  function applyVol(){if(master)fade(playing&&st.mode==='soft'?volGain():0,0.2);if(audioEl)audioEl.volume=Math.max(0.02,st.vol/100)}
+  $m('mbtn').addEventListener('click',function(){
+    var pn=$m('mpanel'),open=pn.hidden;pn.hidden=!open;this.setAttribute('aria-expanded',open);
+    if(open&&!playing&&!st.on)note('Tap Play to start. Music plays only while the diary is open. Your own song stays on this phone and is not uploaded.');
+  });
+  $m('mplay').addEventListener('click',function(){playing?pause():play()});
+  $m('mvol').addEventListener('input',function(){st.vol=+this.value;save();applyVol()});
+  Array.prototype.forEach.call(document.getElementsByName('mmode'),function(r){
+    r.addEventListener('change',async function(){
+      if(!this.checked)return;var was=playing;if(was)pause(true);
+      st.mode=this.value;save();paint();
+      if(st.mode==='own'){var b=null;try{b=await loadSong()}catch(e){}
+        note(b?'Your song is ready.':'Choose a song from this phone below.')}
+      if(was)play();
+    });
+  });
+  $m('mfile').addEventListener('change',async function(){
+    var f=this.files&&this.files[0];if(!f)return;
+    if(f.size>60*1024*1024){note('That file is over 60 MB. Pick a smaller one.');return}
+    try{await saveSong(f)}catch(e){note('This browser could not keep the song. It will play only until you close the app.');}
+    var was=playing;if(was)pause(true);st.mode='own';save();paint();
+    // fallback when storage failed: keep the file in memory for this session
+    window.__ownSong=f;
+    note('Saved: '+f.name);
+    play();
+  });
+  // never play over a voice note or video in the diary
+  document.addEventListener('play',function(ev){
+    var t=ev.target;if(!t||t===audioEl||(t.tagName!=='AUDIO'&&t.tagName!=='VIDEO'))return;
+    if(playing){heldByMedia=true;pause(true)}
+  },true);
+  function maybeResume(ev){
+    var t=ev.target;if(!t||t===audioEl||(t.tagName!=='AUDIO'&&t.tagName!=='VIDEO'))return;
+    if(heldByMedia&&st.on){heldByMedia=false;play()}
+  }
+  document.addEventListener('pause',maybeResume,true);document.addEventListener('ended',maybeResume,true);
+  document.addEventListener('visibilitychange',function(){
+    if(document.visibilityState==='hidden'){wasPlaying=playing;if(playing)pause(true)}
+    else if(wasPlaying&&st.on){wasPlaying=false;play()}
+  });
+  // browsers only allow sound after a tap, so a saved "on" starts at the first tap on the page
+  if(st.on){
+    var go=function(){document.removeEventListener('pointerdown',go,true);document.removeEventListener('keydown',go,true);if(st.on&&!playing)play()};
+    document.addEventListener('pointerdown',go,true);document.addEventListener('keydown',go,true);
+  }
+  paint();
 })();
 </script>
 </body>
