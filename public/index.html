@@ -237,10 +237,11 @@ textarea{min-height:230px;resize:vertical}
 <div class="music" id="music"><div id="mpanel" hidden>
   <h4>Background music</h4>
   <div class="mrow"><button type="button" class="btn" id="mplay">Play</button><label for="mvol" style="font-size:14px">Volume</label><input type="range" id="mvol" min="0" max="100" value="50" aria-label="Music volume"></div>
-  <div class="mrow"><label><input type="radio" name="mmode" value="soft" checked> Soft built-in music</label></div>
+  <div class="mrow"><label><input type="radio" name="mmode" value="song" checked> Our song: Ìdàkúni Àwọn</label></div>
+  <div class="mrow"><label><input type="radio" name="mmode" value="soft"> Soft built-in music</label></div>
   <div class="mrow"><label><input type="radio" name="mmode" value="own"> My own song</label></div>
   <div class="mrow"><input type="file" id="mfile" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" style="max-width:100%"></div>
-  <p class="mnote" id="mnote">Music plays only while the diary is open. Your own song stays on this phone and is not uploaded.</p>
+  <p class="mnote" id="mnote">Music plays only while the diary is open. Another song you pick stays on this phone and is not uploaded.</p>
 </div><button type="button" id="mbtn" aria-label="Background music" aria-expanded="false">&#9834;</button></div>
 <div class="lb" id="lb" hidden><button id="lbx">Close</button><img id="lbi" alt=""></div>
 
@@ -1243,8 +1244,8 @@ setInterval(function(){
 <script>
 /* ---------- background music ---------- */
 (function(){
-  var KEY='diary-music',st={on:false,vol:50,mode:'soft'};
-  try{var sv=JSON.parse(localStorage.getItem(KEY)||'null');if(sv){st.on=!!sv.on;st.vol=Math.max(0,Math.min(100,+sv.vol||0));st.mode=sv.mode==='own'?'own':'soft'}}catch(e){}
+  var KEY='diary-music',SONG='/idakuni-awon.mp3',st={on:true,vol:50,mode:'song'};
+  try{var sv=JSON.parse(localStorage.getItem(KEY)||'null');if(sv){st.on=!!sv.on;st.vol=Math.max(0,Math.min(100,+sv.vol||0));st.mode=sv.mode==='own'?'own':sv.mode==='soft'?'soft':'song'}}catch(e){}
   function save(){try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}}
   var $m=function(id){return document.getElementById(id)};
   var ctx=null,master=null,bus=null,timer=null,nextChord=0,chordIx=0,nextBell=0,playing=false,wasPlaying=false,audioEl=null,ownUrl=null,heldByMedia=false;
@@ -1304,13 +1305,16 @@ setInterval(function(){
   var saveSong=function(b){return idb(function(db){return db.transaction('f','readwrite').objectStore('f').put(b,'song')})};
   var loadSong=function(){return idb(function(db){return db.transaction('f').objectStore('f').get('song')})};
   async function startOwn(){
-    var b=null;try{b=await loadSong()}catch(e){}
-    if(!b)b=window.__ownSong||null;
-    if(!b){note('Choose a song first, or switch to the soft built-in music.');return false}
-    if(ownUrl)URL.revokeObjectURL(ownUrl);ownUrl=URL.createObjectURL(b);
-    if(!audioEl){audioEl=new Audio();audioEl.loop=true;audioEl.preload='auto'}
-    audioEl.src=ownUrl;audioEl.volume=Math.max(0.02,st.vol/100);
-    try{await audioEl.play();return true}catch(e){note('Tap Play to start the music.');return false}
+    var src=SONG;
+    if(st.mode==='own'){
+      var b=null;try{b=await loadSong()}catch(e){}
+      if(!b)b=window.__ownSong||null;
+      if(!b){note('Choose a song first, or switch to our song.');return false}
+      if(ownUrl)URL.revokeObjectURL(ownUrl);ownUrl=URL.createObjectURL(b);src=ownUrl;
+    }
+    if(!audioEl){audioEl=new Audio();audioEl.loop=true;audioEl.preload='auto';window.diaryMusicEl=audioEl}
+    if(audioEl.getAttribute('data-src')!==src){audioEl.src=src;audioEl.setAttribute('data-src',src)}audioEl.volume=Math.max(0.02,st.vol/100);
+    try{await audioEl.play();return true}catch(e){note('Tap anywhere to start the music.');return 'blocked'}
   }
   function stopOwn(){if(audioEl)audioEl.pause()}
   function note(t){var n=$m('mnote');if(n)n.textContent=t}
@@ -1322,8 +1326,9 @@ setInterval(function(){
   }
   async function play(){
     if(playing)return;
-    var ok=st.mode==='own'?await startOwn():startSoft();
-    if(!ok&&st.mode==='own'){st.mode='soft';ok=startSoft();paint()}
+    var ok=st.mode==='soft'?startSoft():await startOwn();
+    if(ok==='blocked'){paint();return}
+    if(!ok&&st.mode!=='soft'){var was=st.mode;ok=startSoft();if(ok&&was==='own'){st.mode='soft';paint()}}
     playing=!!ok;st.on=playing;save();paint();
   }
   function pause(keepOn){
@@ -1343,6 +1348,7 @@ setInterval(function(){
       st.mode=this.value;save();paint();
       if(st.mode==='own'){var b=null;try{b=await loadSong()}catch(e){}
         note(b?'Your song is ready.':'Choose a song from this phone below.')}
+      else if(st.mode==='song')note('Playing our song.');
       if(was)play();
     });
   });
@@ -1370,8 +1376,9 @@ setInterval(function(){
     if(document.visibilityState==='hidden'){wasPlaying=playing;if(playing)pause(true)}
     else if(wasPlaying&&st.on){wasPlaying=false;play()}
   });
-  // browsers only allow sound after a tap, so a saved "on" starts at the first tap on the page
+  // browsers only allow sound after a tap, so if the page cannot start it alone it starts at the first tap
   if(st.on){
+    setTimeout(function(){if(st.on&&!playing)play().then(function(){if(!playing&&audioEl&&audioEl.paused){}})},400);
     var go=function(){document.removeEventListener('pointerdown',go,true);document.removeEventListener('keydown',go,true);if(st.on&&!playing)play()};
     document.addEventListener('pointerdown',go,true);document.addEventListener('keydown',go,true);
   }

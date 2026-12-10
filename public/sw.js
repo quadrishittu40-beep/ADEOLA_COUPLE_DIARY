@@ -1,5 +1,5 @@
 'use strict';
-const VERSION = 'diary-v1';
+const VERSION = 'diary-v4';
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
@@ -14,7 +14,7 @@ self.addEventListener('fetch', function (e) {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin === location.origin && url.pathname.startsWith('/api/')) return; // the app handles its own offline data
+  if (url.origin === location.origin && (url.pathname.startsWith('/api/') || url.pathname.endsWith('.mp3'))) return; // the app handles its own offline data; the song streams straight from the network
 
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then(function (res) {
